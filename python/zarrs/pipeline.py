@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
 from warnings import warn
@@ -190,6 +191,9 @@ class ZarrsCodecPipeline(CodecPipeline):
             if self.impl is None:
                 raise UnsupportedMetadataError()
             _raise_error_on_non_host_buffer(out)
+            # The dtype check, index conversion and fallback can all use the batch.
+            if not isinstance(batch_info, Sequence):
+                batch_info = tuple(batch_info)
             self._raise_error_on_unsupported_batch_dtype(batch_info)
             chunks_desc = make_chunk_info_for_rust_with_indices(
                 batch_info, drop_axes, out.shape
@@ -227,6 +231,8 @@ class ZarrsCodecPipeline(CodecPipeline):
             if self.impl is None:
                 raise UnsupportedMetadataError()
             _raise_error_on_non_host_buffer(value)
+            if not isinstance(batch_info, Sequence):
+                batch_info = tuple(batch_info)
             self._raise_error_on_unsupported_batch_dtype(batch_info)
             chunks_desc = make_chunk_info_for_rust_with_indices(
                 batch_info, drop_axes, value.shape

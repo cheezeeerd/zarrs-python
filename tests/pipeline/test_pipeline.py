@@ -12,6 +12,10 @@ import pytest
 import zarr
 import zarr.abc.codec
 import zarr.codecs
+from zarr.api.asynchronous import create_array
+from zarr.core.array_spec import ArrayConfig, ArraySpec
+from zarr.core.buffer import default_buffer_prototype
+from zarr.core.buffer.cpu import NDBuffer
 
 import zarrs
 
@@ -19,11 +23,47 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from types import EllipsisType
 
+    from zarr.abc.store import Store
+
     Index: TypeAlias = tuple[int | slice | np.ndarray | EllipsisType, ...]
 
 
 def test_fill_value(arr: zarr.Array, fill_value: int) -> None:
     assert np.all(arr[:] == fill_value)
+
+
+@pytest.mark.parametrize("step", [1, 2])
+@pytest.mark.parametrize("method", ["read", "write"])
+async def test_one_shot_batch(store: Store, step: int, method: str) -> None:
+    # A stride of two exercises the fallback after inspecting the batch.
+    a = await create_array(store, shape=(8,), chunks=(4,), dtype="int32")
+    spec = ArraySpec(
+        shape=(4,),
+        dtype=a.metadata.dtype,
+        fill_value=a.metadata.fill_value,
+        config=ArrayConfig(order="C", write_empty_chunks=False),
+        prototype=default_buffer_prototype(),
+    )
+    n = 4 // step
+    batch = (
+        (
+            a.store_path / f"c/{i}",
+            spec,
+            (slice(0, 4, step),),
+            (slice(i * n, (i + 1) * n),),
+            step == 1,
+        )
+        for i in range(2)
+    )
+    values = np.arange(1, 9, step, dtype="int32")
+    if method == "write":
+        await a.codec_pipeline.write(batch, NDBuffer(values))
+        np.testing.assert_array_equal(await a.getitem(slice(None, None, step)), values)
+    else:
+        await a.setitem(slice(None), np.arange(1, 9, dtype="int32"))
+        out = np.zeros_like(values)
+        await a.codec_pipeline.read(batch, NDBuffer(out))
+        np.testing.assert_array_equal(out, values)
 
 
 def test_constant(arr: zarr.Array):
