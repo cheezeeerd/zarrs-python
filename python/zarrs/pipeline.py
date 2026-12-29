@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
 from warnings import warn
@@ -184,12 +185,12 @@ class ZarrsCodecPipeline(CodecPipeline):
         out: NDBuffer,  # type: ignore
         drop_axes: tuple[int, ...] = (),  # FIXME: unused
     ) -> None:
-        if not out.dtype.isnative:
-            raise RuntimeError("Non-native byte order not supported")
         try:
             if self.impl is None:
                 raise UnsupportedMetadataError()
             _raise_error_on_non_host_buffer(out)
+            if not isinstance(batch_info, Sequence):
+                batch_info = tuple(batch_info)
             self._raise_error_on_unsupported_batch_dtype(batch_info)
             chunks_desc = make_chunk_info_for_rust_with_indices(
                 batch_info, drop_axes, out.shape
@@ -208,15 +209,22 @@ class ZarrsCodecPipeline(CodecPipeline):
             return None
         else:
             dest = out.as_ndarray_like()
-            # Rust writes in C order. Keep any values outside the selected regions.
-            target = dest if dest.flags.c_contiguous else np.ascontiguousarray(dest)
+            if not dest.flags.writeable:
+                raise ValueError("assignment destination is read-only")
+            # Rust decodes native bytes in C order, without casting to out.dtype.
+            dtype = self.metadata.dtype.to_native_dtype().newbyteorder("=")
+            target = dest
+            if dest.dtype != dtype or not dest.flags.c_contiguous:
+                target = np.empty(dest.shape, dtype=dtype)
             await asyncio.to_thread(
                 self.impl.retrieve_chunks_and_apply_index,
                 chunks_desc.chunk_info_with_indices,
                 target,
             )
             if target is not dest:
-                dest[...] = target
+                # A batch may cover only part of the caller's buffer.
+                for _, _, _, selection, _ in batch_info:
+                    dest[selection] = target[selection]
             return None
 
     async def write(

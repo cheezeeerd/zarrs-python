@@ -10,6 +10,7 @@ from zarr.api.asynchronous import create_array as create_async_array
 from zarr.codecs import (
     TransposeCodec,
 )
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.buffer.cpu import NDBuffer
 from zarr.core.chunk_key_encodings import ChunkKeyEncodingParams
@@ -146,14 +147,42 @@ def test_order_implicit(
         assert read_data.flags["C_CONTIGUOUS"]
 
 
-def test_read_into_strided_output(store: Store) -> None:
+@pytest.mark.parametrize("out_dtype", ["int32", "float32", ">f4"])
+@pytest.mark.parametrize("strided", [False, True])
+def test_read_into_output(store: Store, out_dtype: str, *, strided: bool) -> None:
     data = np.arange(48, dtype="int32").reshape(6, 8)
     with config.set({"codec_pipeline.strict": True}):
         a = create_array(store, data=data, chunks=(3, 4))
-    out = np.full((4, 12), -1, dtype=data.dtype)
-    a.get_basic_selection((slice(1, 5), slice(1, 7)), out=NDBuffer(out[::-1, ::2]))
-    np.testing.assert_array_equal(out[::-1, ::2], data[1:5, 1:7])
-    np.testing.assert_array_equal(out[:, 1::2], -1)
+    out = np.full((4, 12 if strided else 6), -1, dtype=out_dtype)
+    dest = out[::-1, ::2] if strided else out
+    result = a.get_basic_selection((slice(1, 5), slice(1, 7)), out=NDBuffer(dest))
+    assert np.shares_memory(result, dest)
+    np.testing.assert_array_equal(dest, data[1:5, 1:7])
+    if strided:
+        np.testing.assert_array_equal(out[:, 1::2], -1)
+
+
+async def test_read_into_partial_output(store: Store) -> None:
+    a = await create_async_array(store, data=np.arange(4, dtype="int32"), chunks=(4,))
+    spec = ArraySpec(
+        shape=(4,),
+        dtype=a.metadata.dtype,
+        fill_value=a.metadata.fill_value,
+        config=ArrayConfig(order="C", write_empty_chunks=False),
+        prototype=default_buffer_prototype(),
+    )
+    batch = [(a.store_path / "c/0", spec, (slice(1, 3),), (slice(2, 4),), False)]
+    out = np.full(5, 0.5, dtype="float64")
+    await a.codec_pipeline.read(iter(batch), NDBuffer(out))
+    np.testing.assert_array_equal(out, [0.5, 0.5, 1, 2, 0.5])
+
+
+def test_read_into_readonly_output(store: Store) -> None:
+    a = create_array(store, data=np.arange(4, dtype="int32"), chunks=(4,))
+    out = np.zeros(4, dtype="int32")
+    out.flags.writeable = False
+    with pytest.raises(ValueError, match="read-only"):
+        a.get_basic_selection(slice(None), out=NDBuffer(out))
 
 
 def test_write_partial_chunks(store: Store) -> None:
