@@ -207,12 +207,16 @@ class ZarrsCodecPipeline(CodecPipeline):
             await self.python_impl.read(batch_info, out, drop_axes)
             return None
         else:
-            out: NDArrayLike = out.as_ndarray_like()
+            dest = out.as_ndarray_like()
+            # Rust writes in C order. Keep any values outside the selected regions.
+            target = dest if dest.flags.c_contiguous else np.ascontiguousarray(dest)
             await asyncio.to_thread(
                 self.impl.retrieve_chunks_and_apply_index,
                 chunks_desc.chunk_info_with_indices,
-                out,
+                target,
             )
+            if target is not dest:
+                dest[...] = target
             return None
 
     async def write(

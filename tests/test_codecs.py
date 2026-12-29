@@ -11,6 +11,7 @@ from zarr.codecs import (
     TransposeCodec,
 )
 from zarr.core.buffer import default_buffer_prototype
+from zarr.core.buffer.cpu import NDBuffer
 from zarr.core.chunk_key_encodings import ChunkKeyEncodingParams
 from zarr.storage import StorePath
 
@@ -58,7 +59,7 @@ def test_sharding_pickle() -> None:
 @pytest.mark.parametrize("input_order", ["F", "C"])
 @pytest.mark.parametrize("store_order", ["F", "C"])
 @pytest.mark.parametrize("runtime_write_order", ["C"])
-@pytest.mark.parametrize("runtime_read_order", ["C"])
+@pytest.mark.parametrize("runtime_read_order", ["C", "F"])
 @pytest.mark.parametrize("with_sharding", [True, False])
 async def test_order(
     *,
@@ -106,7 +107,7 @@ async def test_order(
 
 @pytest.mark.parametrize("input_order", ["F", "C"])
 @pytest.mark.parametrize("runtime_write_order", ["C"])
-@pytest.mark.parametrize("runtime_read_order", ["C"])
+@pytest.mark.parametrize("runtime_read_order", ["C", "F"])
 @pytest.mark.parametrize("with_sharding", [True, False])
 def test_order_implicit(
     *,
@@ -143,6 +144,16 @@ def test_order_implicit(
     else:
         assert not read_data.flags["F_CONTIGUOUS"]
         assert read_data.flags["C_CONTIGUOUS"]
+
+
+def test_read_into_strided_output(store: Store) -> None:
+    data = np.arange(48, dtype="int32").reshape(6, 8)
+    with config.set({"codec_pipeline.strict": True}):
+        a = create_array(store, data=data, chunks=(3, 4))
+    out = np.full((4, 12), -1, dtype=data.dtype)
+    a.get_basic_selection((slice(1, 5), slice(1, 7)), out=NDBuffer(out[::-1, ::2]))
+    np.testing.assert_array_equal(out[::-1, ::2], data[1:5, 1:7])
+    np.testing.assert_array_equal(out[:, 1::2], -1)
 
 
 def test_write_partial_chunks(store: Store) -> None:
