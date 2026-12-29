@@ -6,6 +6,23 @@ use zarrs::array::{
 
 use crate::{CodecPipelineImpl, chunk_item::ChunkItem, utils::PyCodecErrExt as _};
 
+fn chunk_concurrency(
+    num_chunks: usize,
+    minimum: usize,
+    maximum: usize,
+    num_threads: usize,
+) -> RecommendedConcurrency {
+    // A zero limit is unconstrained. A smaller explicit cap takes precedence
+    // over the preferred minimum, even when the minimum comes from the defaults.
+    let mut upper = num_chunks;
+    for limit in [maximum, num_threads] {
+        if limit != 0 {
+            upper = upper.min(limit);
+        }
+    }
+    RecommendedConcurrency::new(minimum.min(upper)..upper)
+}
+
 pub trait ChunkConcurrentLimitAndCodecOptions {
     fn get_chunk_concurrent_limit_and_codec_options(
         &self,
@@ -28,18 +45,35 @@ impl ChunkConcurrentLimitAndCodecOptions for Vec<ChunkItem> {
             .recommended_concurrency(&item.shape, &codec_pipeline_impl.data_type)
             .map_codec_err()?;
 
-        let min_concurrent_chunks =
-            std::cmp::min(codec_pipeline_impl.chunk_concurrent_minimum, num_chunks);
-        let max_concurrent_chunks =
-            std::cmp::max(codec_pipeline_impl.chunk_concurrent_maximum, num_chunks);
+        let chunks = chunk_concurrency(
+            num_chunks,
+            codec_pipeline_impl.chunk_concurrent_minimum,
+            codec_pipeline_impl.chunk_concurrent_maximum,
+            codec_pipeline_impl.num_threads,
+        );
         let (chunk_concurrent_limit, codec_concurrent_limit) = calc_concurrency_outer_inner(
             codec_pipeline_impl.num_threads,
-            &RecommendedConcurrency::new(min_concurrent_chunks..max_concurrent_chunks),
+            &chunks,
             &codec_concurrency,
         );
         let codec_options = codec_pipeline_impl
             .codec_options
             .with_concurrent_target(codec_concurrent_limit);
         Ok(Some((chunk_concurrent_limit, codec_options)))
+    }
+}
+
+#[test]
+fn chunk_limits_bound_the_default_minimum() {
+    for (count, maximum, threads, expected) in [
+        (24, 2, 8, (2, 2)),
+        (24, 8, 1, (1, 1)),
+        (2, 8, 8, (2, 2)),
+        (24, 6, 8, (4, 6)),
+        (24, 8, 0, (4, 8)),
+        (24, 0, 3, (3, 3)),
+    ] {
+        let chunks = chunk_concurrency(count, 4, maximum, threads);
+        assert_eq!((chunks.min(), chunks.max()), expected);
     }
 }
