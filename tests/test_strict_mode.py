@@ -98,6 +98,38 @@ class TestStrictMode:
             arr[[0, 2], [0, 1]] = data[[0, 2], [0, 1]]
 
     @pytest.mark.parametrize("store", ["local"], indirect=["store"])
+    def test_unsorted_coordinates(
+        self, store: Store, *, codec_pipeline_strict: bool
+    ) -> None:
+        data = np.arange(6, dtype="int32")
+        arr = zarr.create_array(store, data=data, chunks=(3,))
+        indices = [3, 0, 4]
+        values = np.array([10, 11, 12], dtype=data.dtype)
+        # The second chunk maps to disjoint output positions 0 and 2.
+        if codec_pipeline_strict:
+            with pytest.raises(DiscontiguousArrayError):
+                arr.vindex[indices] = values
+            with pytest.raises(DiscontiguousArrayError):
+                arr.vindex[indices]
+        else:
+            np.testing.assert_array_equal(arr.vindex[indices], data[indices])
+            arr.vindex[indices] = values
+            data[indices] = values
+        np.testing.assert_array_equal(arr[:], data)
+
+    @pytest.mark.parametrize("store", ["local"], indirect=["store"])
+    def test_single_column_in_shard(self, store: Store) -> None:
+        data = np.arange(36, dtype="int32").reshape(6, 6)
+        arr = zarr.create_array(
+            store, shape=data.shape, dtype=data.dtype, chunks=(3, 3), shards=(6, 6)
+        )
+        arr[:] = data
+        np.testing.assert_array_equal(arr[:, [2]], data[:, [2]])
+        arr[:, [2]] = data[:, [0]]
+        data[:, [2]] = data[:, [0]]
+        np.testing.assert_array_equal(arr[:], data)
+
+    @pytest.mark.parametrize("store", ["local"], indirect=["store"])
     def test_supported_operations_still_work(
         self, store: Store, *, codec_pipeline_strict: bool
     ) -> None:
@@ -127,3 +159,13 @@ class TestStrictMode:
         # Contiguous array indexing should work
         indices = np.array([1, 2, 3])
         assert np.array_equal(arr[indices, 0], data[indices, 0])
+
+
+def test_boolean_columns(store: Store) -> None:
+    data = np.arange(36, dtype="int32").reshape(6, 6)
+    arr = zarr.create_array(store, data=data, chunks=(3, 3))
+    mask = np.arange(6) % 2 == 1
+    np.testing.assert_array_equal(arr.oindex[:, mask], data[:, mask])
+    arr.oindex[:, mask] = -data[:, mask]
+    data[:, mask] *= -1
+    np.testing.assert_array_equal(arr[:], data)

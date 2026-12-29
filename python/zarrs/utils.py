@@ -54,6 +54,10 @@ def make_slice_selection(selection: tuple[np.ndarray | float]) -> list[slice]:
             ls.append(slice(int(dim_selection), int(dim_selection) + 1, 1))
         elif isinstance(dim_selection, np.ndarray):
             dim_selection = dim_selection.ravel()
+            if dim_selection.dtype == np.bool_:
+                dim_selection = np.flatnonzero(dim_selection)
+                if not dim_selection.size:
+                    raise UnsupportedVIndexingError("Empty boolean selection")
             if len(dim_selection) == 1:
                 ls.append(
                     slice(int(dim_selection.item()), int(dim_selection.item()) + 1, 1)
@@ -71,6 +75,9 @@ def make_slice_selection(selection: tuple[np.ndarray | float]) -> list[slice]:
 def selector_tuple_to_slice_selection(selector_tuple: SelectorTuple) -> list[slice]:
     if isinstance(selector_tuple, slice):
         return [selector_tuple]
+    if isinstance(selector_tuple, np.ndarray):
+        # A vindex output is one axis, even when its positions are disjoint.
+        return make_slice_selection((selector_tuple,))
     if all(isinstance(s, slice) for s in selector_tuple):
         return list(selector_tuple)
     return make_slice_selection(selector_tuple)
@@ -215,6 +222,9 @@ def make_chunk_info_for_rust_with_indices(
         for idx_shape, shape_chunk_from_slices in enumerate(
             shape_chunk_selection_slices
         ):
+            # A singleton integer array keeps its axis, unlike a scalar index.
+            if len(io_array_shape) + len(chunk_drop_axes) == len(chunk_spec.shape):
+                break
             # Detect if this dimension has been dropped on the io_array i.e., shape_chunk_selection has been exhausted so there is an extra 1-sized dimension at the end or has a mismatch with the "full" chunk shape `shape_chunk_selection_slices`.
             if shape_chunk_from_slices == 1 != scs_current:
                 chunk_drop_axes += (idx_shape,)
