@@ -40,6 +40,29 @@ use crate::concurrency::ChunkConcurrentLimitAndCodecOptions;
 use crate::store::StoreConfig;
 use crate::utils::{PyCodecErrExt, PyErrExt as _};
 
+// A fork copies the global worker pools but leaves their threads in the parent.
+// Record the process before initialising a pool, even if the child reopens the array.
+fn check_worker_process() -> PyResult<()> {
+    #[cfg(unix)]
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static OWNER: AtomicU32 = AtomicU32::new(0);
+
+        let pid = std::process::id();
+        match OWNER.load(Ordering::Relaxed) {
+            0 => OWNER.store(pid, Ordering::Relaxed),
+            owner if owner != pid => {
+                return Err(PyRuntimeError::new_err(
+                    "ZarrsCodecPipeline cannot reuse worker threads after fork. \
+                     Use 'spawn' or 'forkserver' to start child processes.",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 // TODO: Use a OnceLock for store with get_or_try_init when stabilised?
 #[gen_stub_pyclass]
 #[pyclass]
@@ -248,6 +271,7 @@ impl CodecPipelineImpl {
         direct_io: bool,
         file_handle_cache_size: usize,
     ) -> PyResult<Self> {
+        check_worker_process()?;
         store_config.direct_io(direct_io);
         store_config.file_handle_cache_size(file_handle_cache_size);
         let metadata = serde_json::from_str(array_metadata).map_py_err::<PyTypeError>()?;
@@ -307,6 +331,7 @@ impl CodecPipelineImpl {
         chunk_descriptions: Vec<chunk_item::ChunkItem>, // FIXME: Ref / iterable?
         value: &Bound<'_, PyUntypedArray>,
     ) -> PyResult<()> {
+        check_worker_process()?;
         // Get input array
         let output = Self::nparray_to_unsafe_cell_slice(value)?;
 
@@ -426,6 +451,7 @@ impl CodecPipelineImpl {
         value: &Bound<'_, PyUntypedArray>,
         write_empty_chunks: bool,
     ) -> PyResult<()> {
+        check_worker_process()?;
         // Fail before decoding anything; the write site checks again by construction.
         self.writable()?;
 
