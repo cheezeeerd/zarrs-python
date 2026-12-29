@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import operator
+import os
 import pickle
 import platform
 from functools import reduce
@@ -126,11 +127,21 @@ def test_direct_io(tmp_path: Path) -> None:
     np.testing.assert_array_equal(z[...], ground_truth_arr)
 
 
-def _open_fds() -> int:
+def _open_shard_fds(path: Path) -> int:
+    shards = [p.stat() for p in (path / "c").rglob("*") if p.is_file()]
     fd_dir = Path("/proc/self/fd")
     if not fd_dir.is_dir():
         fd_dir = Path("/dev/fd")
-    return len(list(fd_dir.iterdir()))
+    count = 0
+    for fd in fd_dir.iterdir():
+        try:
+            info = os.fstat(int(fd.name))
+        except OSError:
+            # The descriptor may have closed since listing the directory.
+            continue
+        if any(os.path.samestat(info, shard) for shard in shards):
+            count += 1
+    return count
 
 
 def _sharded_array(path: Path) -> np.ndarray:
@@ -154,8 +165,7 @@ def test_file_handle_cache(tmp_path: Path, cache_size: int) -> None:
         "codec_pipeline.path": "zarrs.ZarrsCodecPipeline",
         "codec_pipeline.file_handle_cache_size": cache_size,
     }):
-        before = _open_fds()
         z = zarr.open_array(path, mode="r")
         np.testing.assert_array_equal(z[...], ground_truth_arr)
         # Shard files stay open only while the cache is enabled.
-        assert _open_fds() - before == cache_size
+        assert _open_shard_fds(path) == cache_size
