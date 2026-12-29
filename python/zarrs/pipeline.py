@@ -97,8 +97,8 @@ def get_codec_pipeline_fallback(
 
 
 class ZarrsCodecPipelineState(TypedDict):
-    codec_metadata_json: str
-    codecs: tuple[Codec, ...]
+    metadata: ArrayMetadata
+    store: Store
 
 
 def array_metadata_to_codecs(metadata: ArrayMetadata) -> list[Codec]:
@@ -154,7 +154,7 @@ class ZarrsCodecPipeline(CodecPipeline):
         return False
 
     def __iter__(self) -> Iterator[Codec]:
-        yield from self.codecs
+        yield from array_metadata_to_codecs(self.metadata)
 
     def validate(
         self, *, shape: tuple[int, ...], dtype: ZDType, chunk_grid: ChunkGrid

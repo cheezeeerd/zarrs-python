@@ -61,6 +61,20 @@ def test_ellipsis_indexing_invalid(arr: zarr.Array):
         arr[2, ...] = stored_value
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_iter_codecs(arr: zarr.Array, *, strict: bool):
+    with zarr.config.set({
+        "codec_pipeline.path": "zarr.core.codec_pipeline.BatchedCodecPipeline"
+    }):
+        reference = zarr.open_array(arr.store, mode="r")._async_array.codec_pipeline
+    with zarr.config.set({"codec_pipeline.strict": strict}):
+        pipeline = zarrs.ZarrsCodecPipeline.from_array_metadata_and_store(
+            arr.metadata, arr.store
+        )
+        assert list(pipeline) == list(reference)
+        assert list(pickle.loads(pickle.dumps(pipeline))) == list(reference)
+
+
 def test_pickle(arr: zarr.Array, tmp_path: Path):
     arr[:] = np.arange(reduce(operator.mul, arr.shape, 1)).reshape(arr.shape)
     expected = arr[:]
