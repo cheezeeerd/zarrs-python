@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use chunk_input::ChunkInput;
 use chunk_item::ChunkItem;
 use itertools::Itertools;
 use numpy::npyffi::PyArrayObject;
@@ -20,14 +21,15 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use utils::is_whole_chunk;
 use zarrs::array::{
     ArrayBytes, ArrayBytesDecodeIntoTarget, ArrayBytesFixedDisjointView, ArrayMetadata,
-    ArrayPartialDecoderTraits, ArrayToBytesCodecTraits, CodecChain, CodecOptions, DataType,
-    FillValue, StoragePartialDecoder, copy_fill_value_into, update_array_bytes,
+    ArrayToBytesCodecTraits, CodecChain, CodecOptions, DataType, FillValue, copy_fill_value_into,
+    update_array_bytes,
 };
 use zarrs::config::global_config;
 use zarrs::convert::array_metadata_v2_to_v3;
 use zarrs::plugin::ZarrVersion;
-use zarrs::storage::{ReadableStorage, ReadableWritableListableStorage, StorageHandle, StoreKey};
+use zarrs::storage::{ReadableStorage, ReadableWritableListableStorage};
 
+mod chunk_input;
 mod chunk_item;
 mod concurrency;
 mod runtime;
@@ -306,7 +308,7 @@ impl CodecPipelineImpl {
         py: Python,
         chunk_descriptions: Vec<chunk_item::ChunkItem>, // FIXME: Ref / iterable?
         value: &Bound<'_, PyUntypedArray>,
-    ) -> PyResult<()> {
+    ) -> PyResult<Vec<bool>> {
         // Get input array
         let output = Self::nparray_to_unsafe_cell_slice(value)?;
 
@@ -314,7 +316,7 @@ impl CodecPipelineImpl {
         let Some((chunk_concurrent_limit, codec_options)) =
             chunk_descriptions.get_chunk_concurrent_limit_and_codec_options(self)?
         else {
-            return Ok(());
+            return Ok(Vec::new());
         };
 
         py.detach(move || {
@@ -325,30 +327,29 @@ impl CodecPipelineImpl {
                 .filter(|item| !(is_whole_chunk(item)))
                 .unique_by(|item| item.key.clone())
                 .collect::<Vec<_>>();
-            let mut partial_decoder_cache: HashMap<StoreKey, Arc<dyn ArrayPartialDecoderTraits>> =
-                HashMap::new();
+            let mut partial_decoder_cache = HashMap::new();
             if !partial_chunk_items.is_empty() {
                 let key_decoder_pairs = iter_concurrent_limit!(
                     chunk_concurrent_limit,
                     partial_chunk_items,
                     map,
                     |item| {
-                        let storage_handle =
-                            Arc::new(StorageHandle::new(self.readable_store.clone()));
-                        let input_handle =
-                            StoragePartialDecoder::new(storage_handle, item.key.clone());
+                        let input = Arc::new(ChunkInput::new(
+                            self.readable_store.clone(),
+                            item.key.clone(),
+                        ));
                         let partial_decoder = self
                             .codec_chain
                             .clone()
                             .partial_decoder(
-                                Arc::new(input_handle),
+                                input.clone(),
                                 &item.shape,
                                 &self.data_type,
                                 &self.fill_value,
                                 &codec_options,
                             )
                             .map_codec_err()?;
-                        Ok((item.key.clone(), partial_decoder))
+                        Ok((item.key.clone(), (partial_decoder, input)))
                     }
                 )
                 .collect::<PyResult<Vec<_>>>()?;
@@ -386,36 +387,45 @@ impl CodecPipelineImpl {
                     {
                         // Decode the encoded data into the output buffer
                         let chunk_encoded: Vec<u8> = chunk_encoded.into();
-                        self.codec_chain.decode_into(
-                            Cow::Owned(chunk_encoded),
-                            &item.shape,
-                            &self.data_type,
-                            &self.fill_value,
-                            target,
-                            &codec_options,
-                        )
+                        self.codec_chain
+                            .decode_into(
+                                Cow::Owned(chunk_encoded),
+                                &item.shape,
+                                &self.data_type,
+                                &self.fill_value,
+                                target,
+                                &codec_options,
+                            )
+                            .map_codec_err()?;
+                        Ok(true)
                     } else {
                         // The chunk is missing, write the fill value
                         copy_fill_value_into(&self.data_type, &self.fill_value, target)
+                            .map_codec_err()?;
+                        Ok(false)
                     }
                 } else {
                     let key = &item.key;
-                    let partial_decoder = partial_decoder_cache.get(key).ok_or_else(|| {
-                        PyRuntimeError::new_err(format!("Partial decoder not found for key: {key}"))
-                    })?;
-                    partial_decoder.partial_decode_into(&item.chunk_subset, target, &codec_options)
+                    let (partial_decoder, input) =
+                        partial_decoder_cache.get(key).ok_or_else(|| {
+                            PyRuntimeError::new_err(format!(
+                                "Partial decoder not found for key: {key}"
+                            ))
+                        })?;
+                    partial_decoder
+                        .partial_decode_into(&item.chunk_subset, target, &codec_options)
+                        .map_codec_err()?;
+                    Ok(input.present())
                 }
-                .map_codec_err()
             };
 
             iter_concurrent_limit!(
                 chunk_concurrent_limit,
                 chunk_descriptions,
-                try_for_each,
+                map,
                 update_chunk_subset
-            )?;
-
-            Ok(())
+            )
+            .collect()
         })
     }
 

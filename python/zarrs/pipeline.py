@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, TypedDict
 from warnings import warn
 
 import numpy as np
+from zarr.abc import codec
 from zarr.abc.codec import Codec, CodecPipeline
 from zarr.codecs._v2 import V2Codec
 from zarr.core import BatchedCodecPipeline
@@ -182,8 +183,8 @@ class ZarrsCodecPipeline(CodecPipeline):
             tuple[ByteGetter, ArraySpec, SelectorTuple, SelectorTuple, bool]
         ],
         out: NDBuffer,  # type: ignore
-        drop_axes: tuple[int, ...] = (),  # FIXME: unused
-    ) -> None:
+        drop_axes: tuple[int, ...] = (),
+    ) -> tuple[codec.GetResult, ...] | None:
         if not out.dtype.isnative:
             raise RuntimeError("Non-native byte order not supported")
         try:
@@ -204,16 +205,19 @@ class ZarrsCodecPipeline(CodecPipeline):
         ):
             if self.python_impl is None:
                 raise
-            await self.python_impl.read(batch_info, out, drop_axes)
-            return None
+            return await self.python_impl.read(batch_info, out, drop_axes)
         else:
             out: NDArrayLike = out.as_ndarray_like()
-            await asyncio.to_thread(
+            present = await asyncio.to_thread(
                 self.impl.retrieve_chunks_and_apply_index,
                 chunks_desc.chunk_info_with_indices,
                 out,
             )
-            return None
+            if not hasattr(codec, "GetResult"):
+                return None
+            return tuple(
+                {"status": "present" if found else "missing"} for found in present
+            )
 
     async def write(
         self,

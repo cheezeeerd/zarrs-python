@@ -36,7 +36,7 @@ class CodecPipelineImpl:
         self,
         chunk_descriptions: typing.Sequence[ChunkItem],
         value: numpy.typing.NDArray[typing.Any],
-    ) -> None: ...
+    ) -> builtins.list[builtins.bool]: ...
     def store_chunks_with_indices(
         self,
         chunk_descriptions: typing.Sequence[ChunkItem],
