@@ -56,7 +56,8 @@ The `ZarrsCodecPipeline` specific options are:
   - Defaults to `False`.
 - `codec_pipeline.atomic_writes`: write each chunk or shard to a temporary file and rename it into place on success. An interrupted write leaves the previous value intact.
   - Defaults to `False`. Only applies to `LocalStore` writes through the Rust pipeline. Metadata and writes handled by the Python fallback are unaffected.
-  - Allow space for the temporary file and use a single writer per chunk or shard. If a write leaves `<key>.tmp` behind, further writes to that key fail. Check that the writer has stopped and move the temporary file aside before retrying.
+  - Enable this in each worker before it opens or unpickles the array (e.g. set `ZARR_CODEC_PIPELINE__ATOMIC_WRITES=True` in the worker environment). A pickled pipeline uses the worker's current settings.
+  - Allow space for the temporary file and use a single writer per chunk or shard. The adapter cannot replace `<key>` while `<key>.tmp` exists. Check that the writer has stopped and move the temporary file aside before retrying.
 - `codec_pipeline.strict`: raise exceptions for unsupported operations instead of falling back to the default codec pipeline of `zarr-python`.
   - Defaults to `False`.
 
